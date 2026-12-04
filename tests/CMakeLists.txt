@@ -38,8 +38,8 @@ else()
 endif()
 
 # dmod profiles can select a target compiler without setting CMAKE_CROSSCOMPILING.
-if(NOT CMAKE_CROSSCOMPILING AND
-   (NOT DMOD_ARCH OR DMOD_ARCH MATCHES "^${CMAKE_HOST_SYSTEM_PROCESSOR}($|-)"))
+if(DMOD_TOOLS_NAME STREQUAL "arch/x86_64" AND
+   CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64" AND NOT CMAKE_CROSSCOMPILING)
     add_subdirectory(host)
 endif()
 option(DMHTTP_BUILD_BOARD_PROBE "Build real TCP hardware diagnostic" OFF)
