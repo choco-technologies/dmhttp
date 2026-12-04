@@ -74,6 +74,10 @@ target_include_directories(${DMOD_MODULE_NAME}_if INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+option(DMHTTP_WITH_TLS "Build HTTPS support" ON)
+if(NOT DMHTTP_WITH_TLS)
+    target_compile_definitions(dmhttp PRIVATE DMHTTP_WITHOUT_TLS=1)
+endif()
 dmod_link_modules(${DMOD_MODULE_NAME} dmosi dmtls)
 enable_testing()
 add_subdirectory(tests)

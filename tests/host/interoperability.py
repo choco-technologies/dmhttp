@@ -27,6 +27,8 @@ class Platform(C.Structure):_fields_=[('entropy',Entropy),('user',C.c_void_p),('
 for name,args in {'create':[C.c_char_p,C.POINTER(Options),C.POINTER(C.c_void_p)],'step':[C.c_void_p],
  'read':[C.c_void_p,C.c_void_p,C.c_size_t,C.POINTER(C.c_size_t)],'response':[C.c_void_p,C.POINTER(Response)],'cancel':[C.c_void_p]}.items():
     f=getattr(lib,'dmhttp_'+name);f.argtypes=args;f.restype=C.c_int
+lib.dmhttp_create_api.argtypes=[C.c_char_p,C.POINTER(Options),C.c_char_p,C.c_char_p,C.c_bool,C.POINTER(C.c_void_p)]
+lib.dmhttp_create_api.restype=C.c_int
 lib.dmhttp_destroy.argtypes=[C.c_void_p]
 lib.dmtls_initialize.argtypes=[C.POINTER(Platform)]
 lib.dmtls_config_create.argtypes=[C.c_void_p,C.c_size_t,C.POINTER(C.c_void_p)]
@@ -68,8 +70,18 @@ class Network(Script):
                     s=self.context.wrap_socket(server,server_side=True) if self.context else server
                     with s:
                         request=b''
-                        while b'\r\n\r\n' not in request:request+=s.recv(4096)
-                        self.requests[-1].extend(request)
+                        while b'\r\n\r\n' not in request:
+                            chunk=s.recv(4096)
+                            if not chunk:raise ConnectionError('EOF before request headers')
+                            request+=chunk
+                        headers,body=request.split(b'\r\n\r\n',1)
+                        fields=[line.split(b':',1) for line in headers.split(b'\r\n')[1:]]
+                        length=int(next((value.strip() for key,value in fields if key.lower()==b'content-length'),b'0'))
+                        while len(body)<length:
+                            chunk=s.recv(4096)
+                            if not chunk:raise ConnectionError('EOF before request body')
+                            body+=chunk
+                        self.requests[-1].extend(headers+b'\r\n\r\n'+body)
                         for at in range(0,len(self.reply),29):s.sendall(self.reply[at:at+29])
                         if self.context:
                             try:s.unwrap();self.notifications+=1
@@ -105,10 +117,15 @@ class Tests(unittest.TestCase):
         assert lib.dmod_deinit()==0
         assert lib.test_live_allocations()==0
         cls.temp.cleanup()
-    def run_http(self,adapter,url=b'http://example.test/a/b',**overrides):
+    def run_http(self,adapter,url=b'http://example.test/a/b',*,api=None,allow_cleartext=False,**overrides):
         options=Options();options.transport=adapter.transport();options.timeout_ms=15000;options.max_redirects=3
         for k,v in overrides.items():setattr(options,k,v)
-        h=C.c_void_p();rc=lib.dmhttp_create(url,C.byref(options),C.byref(h));body=bytearray();response=Response()
+        h=C.c_void_p()
+        if api is None:
+            rc=lib.dmhttp_create(url,C.byref(options),C.byref(h))
+        else:
+            rc=lib.dmhttp_create_api(url,C.byref(options),*api,allow_cleartext,C.byref(h))
+        body=bytearray();response=Response()
         try:
             if rc!=0:return rc,body,response
             end=time.monotonic()+20
@@ -212,6 +229,42 @@ class Tests(unittest.TestCase):
             with self.subTest(version=version):
                 s=Network(self.context(version),b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n')
                 self.assertEqual(self.run_http(s,url=b'https://localhost/',tls_config=self.configs[0])[:2],(4,b'hello'));self.assertEqual(s.notifications,len(s.hosts))
+    def test_https_api_keeps_method_header_and_body(self):
+        for method,verb in [(2,b'POST'),(3,b'PATCH')]:
+            with self.subTest(method=verb):
+                payload=b'{"value":"'+b'a'*1800+b'"}'
+                peer=Network(self.context(ssl.TLSVersion.TLSv1_3),
+                             b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}')
+                result=self.run_http(peer,url=b'https://localhost/api',api=(b'test_token',payload),
+                                     method=method,tls_config=self.configs[0],max_redirects=0)
+                self.assertEqual(result[:2],(4,b'{}'))
+                headers,body=peer.requests[0].split(b'\r\n\r\n',1)
+                self.assertTrue(headers.startswith(verb+b' /api HTTP/1.1\r\n'))
+                self.assertIn(b'\r\nAuthorization: Bearer test_token\r\n',headers)
+                self.assertIn(b'\r\nContent-Type: application/json\r\n',headers)
+                self.assertEqual(body,payload)
+
+    def test_api_rejects_cleartext_and_header_injection(self):
+        peer=Script(b'')
+        self.assertEqual(self.run_http(peer,api=(b'token',None),max_redirects=0)[0],-6)
+        self.assertEqual(self.run_http(peer,api=(b'token\r\nHost: other',None),max_redirects=0)[0],-1)
+        self.assertEqual(peer.hosts,[])
+
+    def test_api_accepts_explicit_http_endpoint(self):
+        peer=Script(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}')
+        result=self.run_http(peer,api=(b'test_token',b'{}'),allow_cleartext=True,method=2,max_redirects=0)
+        self.assertEqual(result[:2],(4,b'{}'))
+        self.assertIn(b'Authorization: Bearer test_token',peer.requests[0])
+
+    def test_api_does_not_forward_token_across_redirect(self):
+        peer=Network(self.context(ssl.TLSVersion.TLSv1_3),
+                     b'HTTP/1.1 307 Temporary Redirect\r\nLocation: https://other.test/\r\nContent-Length: 0\r\n\r\n')
+        args=dict(url=b'https://localhost/',api=(b'token',None),tls_config=self.configs[0])
+        self.assertEqual(self.run_http(peer,max_redirects=1,**args)[0],-1)
+        result=self.run_http(peer,max_redirects=0,**args)
+        self.assertEqual((result[0],result[2].status_code),(4,307))
+        self.assertEqual(peer.hosts,[(b'localhost',443)])
+
     def test_https_redirect(self):
         class Redirect(Network):
             def open(self,user,host,port):

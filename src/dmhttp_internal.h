@@ -47,7 +47,8 @@ struct dmhttp
     uint32_t started;
     bool opened;
     bool busy;
-    char request[DMHTTP_URL_MAX + 512];
+    char *request;
+    size_t request_capacity;
     size_t request_size, request_sent;
     char line[HTTP_LINE_MAX + 1];
     size_t line_size, header_bytes, trailer_bytes;
@@ -61,7 +62,7 @@ struct dmhttp
 };
 dmhttp_result_t http_url_parse(const char *, struct http_url *);
 dmhttp_result_t http_url_resolve(const struct http_url *, const char *, struct http_url *);
-dmhttp_result_t http_request_build(dmhttp_t);
+dmhttp_result_t http_request_build(dmhttp_t, const char *, const char *);
 dmhttp_result_t http_header_line(dmhttp_t, bool trailer);
 dmhttp_result_t http_headers_done(dmhttp_t);
 dmhttp_result_t http_redirect_restart(dmhttp_t);

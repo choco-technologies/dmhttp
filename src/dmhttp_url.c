@@ -201,7 +201,7 @@ dmhttp_result_t http_url_resolve(const struct http_url *base, const char *ref, s
     normalize(clean, out->target);
     return DMHTTP_OK;
 }
-dmhttp_result_t http_request_build(dmhttp_t h)
+dmhttp_result_t http_request_build(dmhttp_t h, const char *bearer, const char *json)
 {
     char authority[DMHTTP_HOST_MAX + 8], range[64];
     range[0] = 0;
@@ -227,13 +227,31 @@ dmhttp_result_t http_request_build(dmhttp_t h)
         } while (v);
         Dmod_SnPrintf(range, sizeof(range), "Range: bytes=%s-\r\n", digits + at);
     }
-    n = Dmod_SnPrintf(
-        h->request, sizeof(h->request),
-        "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nAccept-Encoding: identity\r\n%s\r\n",
-        h->options.method == DMHTTP_HEAD ? "HEAD" : "GET", h->url.target, authority, range);
-    if (n < 0 || (size_t)n >= sizeof(h->request))
+    char body_header[96] = "";
+    size_t json_size = json ? strlen(json) : 0;
+    if (json)
+        Dmod_SnPrintf(body_header, sizeof(body_header),
+                      "Content-Type: application/json\r\nContent-Length: %u\r\n", (unsigned)json_size);
+
+    const char *method = "GET";
+    switch (h->options.method)
+    {
+        case DMHTTP_HEAD: method = "HEAD"; break;
+        case DMHTTP_POST: method = "POST"; break;
+        case DMHTTP_PATCH: method = "PATCH"; break;
+        default: break;
+    }
+    n = Dmod_SnPrintf(h->request, h->request_capacity,
+                     "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n"
+                     "Accept-Encoding: identity\r\n%s%s%s%s%s\r\n",
+                     method, h->url.target, authority, range,
+                     bearer ? "Authorization: Bearer " : "", bearer ? bearer : "",
+                     bearer ? "\r\n" : "", body_header);
+    if (n < 0 || (size_t)n >= h->request_capacity || json_size > h->request_capacity - (size_t)n)
         return DMHTTP_ERR_LIMIT;
-    h->request_size = (size_t)n;
+    if (json_size)
+        memcpy(h->request + n, json, json_size);
+    h->request_size = (size_t)n + json_size;
     h->request_sent = 0;
     return DMHTTP_OK;
 }

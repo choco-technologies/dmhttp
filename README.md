@@ -1,8 +1,10 @@
 # dmhttp
 
-A bounded-memory HTTP/1.1 download client for DMOD. It supports GET and HEAD,
+A bounded-memory HTTP/1.1 client for DMOD. It supports GET and HEAD,
 HTTP and verified HTTPS through dmtls, streamed response bodies, chunked framing,
 redirects, finite transaction deadlines, cancellation and optional byte ranges.
+`dmhttp_create_api` adds optional Bearer credentials and bounded JSON POST and
+PATCH requests with redirects disabled.
 There is no libcurl dependency, hardware port or driver layer.
 
 The application supplies a nonblocking connector (DNS/connect, send, receive,
@@ -11,6 +13,9 @@ configuration. dmhttp opens/closes each connector and creates/destroys its TLS
 connection. It never owns the application adapter or TLS configuration.
 
 ## Build
+
+Use `-DDMHTTP_WITH_TLS=OFF` for an HTTP-only target without a dmtls runtime.
+The header remains available for transport callback types.
 
 ```sh
 cmake -S . -B build/native
@@ -52,7 +57,6 @@ connection and repeat certificate/hostname validation. HTTPS-to-HTTP redirects
 are rejected. No credentials, cookies or arbitrary request headers are forwarded.
 
 URL input supports ASCII DNS/IPv4 hosts, ports and escaped path/query components;
-fragments are omitted. IPv6 literals, authentication, uploads, proxy tunnelling,
-HTTP/2, connection pooling and caching are outside this interface.
+fragments are omitted. The transport uses HTTP/1.1 and one connection per request.
 
 License: MIT. dmtls and its private crypto backend are separate dependencies.

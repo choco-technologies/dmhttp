@@ -37,6 +37,11 @@ The diagnostic applications reserve 16 KiB of stack; budget caller stack for
 HTTP parsing and TLS arithmetic, rather than invoking them on a small network
 callback stack.
 
+Use `dmhttp_create_api` for Bearer authentication or JSON POST/PATCH. It copies
+the token and up to 8192 body bytes, and requires `max_redirects == 0`. Set
+`allow_cleartext` only when the caller has explicitly chosen an HTTP endpoint.
+The original `dmhttp_create` entry point keeps its GET/HEAD contract.
+
 The application schedules the absolute transaction deadline as well as stream
 readiness; it cannot wait forever for an absent peer event. `timeout_ms` is
 nonzero, at most INT32_MAX, and starts at create. It includes all redirects,
@@ -72,13 +77,12 @@ Metadata strings that exceed the public response buffers fail with LIMIT.
 URL parsing accepts http/https schemes case-insensitively and no userinfo.
 DNS/IPv4 hosts are lowercased. Query/path percent escapes are validated but not
 decoded. Relative redirect references use RFC 3986 path merging and dot-segment
-removal; unsupported schemes and HTTPS downgrade fail. Since no application
-credentials/custom headers are accepted, redirects cannot forward those secrets
-across origins. An application that restricts network destinations must enforce
+removal; unsupported schemes and HTTPS downgrade fail. The authenticated request
+entry point disables redirects. An application that restricts network destinations must enforce
 its policy in the connector before every open.
 
 `max_body_bytes=0` explicitly permits unlimited streaming; payload size does not
-change the library's fixed per-request allocation. TLS and adapter queues have
+change the allocation for response parsing. TLS and adapter queues have
 separate memory budgets. The real TCP test adapter has a bounded receive ring
 and fails on overflow; dmtcp currently has no consumer-controlled receive window.
 An adapter must never silently discard acknowledged bytes when its queue fills.

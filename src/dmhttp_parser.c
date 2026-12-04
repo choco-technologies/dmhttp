@@ -142,6 +142,10 @@ static dmhttp_result_t redirect_request(dmhttp_t h)
         rc = DMHTTP_ERR_REDIRECT;
     if (rc == DMHTTP_OK && next->secure && !h->options.tls_config)
         rc = DMHTTP_ERR_TLS;
+#ifdef DMHTTP_WITHOUT_TLS
+    if (rc == DMHTTP_OK && next->secure)
+        rc = DMHTTP_ERR_TLS;
+#endif
     if (rc == DMHTTP_OK)
         h->url = *next;
     Dmod_Free(next);
@@ -162,7 +166,7 @@ dmhttp_result_t http_redirect_restart(dmhttp_t h)
     h->location[0] = 0;
     h->input_at = h->input_size = 0;
     h->informational = 0;
-    rc = http_request_build(h);
+    rc = http_request_build(h, NULL, NULL);
     if (rc != DMHTTP_OK)
         return rc;
     h->state = HTTP_CONNECT;

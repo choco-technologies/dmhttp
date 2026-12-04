@@ -11,11 +11,13 @@ static bool valid(dmhttp_t h)
 
 void http_release(dmhttp_t h)
 {
+#ifndef DMHTTP_WITHOUT_TLS
     if (h->tls)
     {
         dmtls_connection_destroy(h->tls);
         h->tls = NULL;
     }
+#endif
     if (h->opened)
     {
         h->options.transport.close(h->options.transport.stream.user);
@@ -29,6 +31,7 @@ dmhttp_result_t http_fail(dmhttp_t h, dmhttp_result_t rc)
     http_release(h);
     return rc;
 }
+#ifndef DMHTTP_WITHOUT_TLS
 static dmhttp_result_t tls_result(dmhttp_t h, dmtls_result_t rc)
 {
     if (rc == DMTLS_OK)
@@ -46,6 +49,7 @@ static dmhttp_result_t tls_result(dmhttp_t h, dmtls_result_t rc)
     }
     return rc == DMTLS_ERR_TIMEOUT ? DMHTTP_ERR_TIMEOUT : DMHTTP_ERR_TLS;
 }
+#endif
 static dmhttp_result_t check(dmhttp_t h)
 {
     if (h->state == HTTP_FAILED)
@@ -63,9 +67,11 @@ static dmhttp_result_t receive(dmhttp_t h)
     h->input_at = h->input_size = 0;
     size_t n = 0;
     dmtls_result_t tr;
+#ifndef DMHTTP_WITHOUT_TLS
     if (h->tls)
         tr = dmtls_read(h->tls, h->input, sizeof(h->input), &n);
     else
+#endif
         tr = h->options.transport.stream.receive(h->options.transport.stream.user, h->input,
                                                  sizeof(h->input), &n);
     if (n > sizeof(h->input) || (tr != DMTLS_OK && n))
@@ -77,7 +83,13 @@ static dmhttp_result_t receive(dmhttp_t h)
     if (h->tls && tr == DMTLS_PEER_CLOSED)
         return DMHTTP_DONE;
     if (tr != DMTLS_OK)
-        return h->tls ? tls_result(h, tr) : DMHTTP_ERR_TRANSPORT;
+    {
+#ifndef DMHTTP_WITHOUT_TLS
+        if (h->tls)
+            return tls_result(h, tr);
+#endif
+        return DMHTTP_ERR_TRANSPORT;
+    }
     if (!n)
         return DMHTTP_DONE;
     h->input_size = n;
@@ -110,8 +122,6 @@ static dmhttp_result_t line_byte(dmhttp_t h, size_t *budget, size_t limit, bool 
 }
 static dmhttp_result_t connect_stream(dmhttp_t h)
 {
-    dmhttp_result_t rc;
-
     h->opened = true;
     dmtls_result_t tr =
         h->options.transport.open(h->options.transport.stream.user, h->url.host, h->url.port);
@@ -121,9 +131,10 @@ static dmhttp_result_t connect_stream(dmhttp_t h)
         return DMHTTP_WANT_WRITE;
     if (tr != DMTLS_OK)
         return http_fail(h, DMHTTP_ERR_TRANSPORT);
+#ifndef DMHTTP_WITHOUT_TLS
     if (h->url.secure)
     {
-        rc = tls_result(h, dmtls_connection_create(
+        dmhttp_result_t rc = tls_result(h, dmtls_connection_create(
                                h->options.tls_config, h->url.host, &h->options.transport.stream,
                                h->options.timeout_ms, h->options.timeout_ms, &h->tls));
         if (rc != DMHTTP_OK)
@@ -131,6 +142,7 @@ static dmhttp_result_t connect_stream(dmhttp_t h)
         h->state = HTTP_TLS;
     }
     else
+#endif
         h->state = HTTP_SEND;
     return DMHTTP_AGAIN;
 }
@@ -139,9 +151,11 @@ static dmhttp_result_t send_request(dmhttp_t h)
 
     size_t n = 0, left = h->request_size - h->request_sent;
     dmtls_result_t tr;
+#ifndef DMHTTP_WITHOUT_TLS
     if (h->tls)
         tr = dmtls_write(h->tls, h->request + h->request_sent, left, &n);
     else
+#endif
         tr = h->options.transport.stream.send(h->options.transport.stream.user,
                                               (const uint8_t *)h->request + h->request_sent, left,
                                               &n);
@@ -152,7 +166,13 @@ static dmhttp_result_t send_request(dmhttp_t h)
     if (tr == DMTLS_WANT_WRITE)
         return DMHTTP_WANT_WRITE;
     if (tr != DMTLS_OK)
-        return http_fail(h, h->tls ? tls_result(h, tr) : DMHTTP_ERR_TRANSPORT);
+    {
+#ifndef DMHTTP_WITHOUT_TLS
+        if (h->tls)
+            return http_fail(h, tls_result(h, tr));
+#endif
+        return http_fail(h, DMHTTP_ERR_TRANSPORT);
+    }
     if (!n)
         return http_fail(h, DMHTTP_ERR_TRANSPORT);
     h->request_sent += n;
@@ -189,10 +209,16 @@ static dmhttp_result_t read_headers(dmhttp_t h)
  * releases the stream after these bytes have been handed to its send queue. */
 static dmhttp_result_t close_tls(dmhttp_t h)
 {
-    if (!h->tls)
-        return DMHTTP_OK;
-    dmhttp_result_t rc = tls_result(h, dmtls_close(h->tls));
-    return rc < 0 ? http_fail(h, rc) : rc;
+#ifndef DMHTTP_WITHOUT_TLS
+    if (h->tls)
+    {
+        dmhttp_result_t rc = tls_result(h, dmtls_close(h->tls));
+        return rc < 0 ? http_fail(h, rc) : rc;
+    }
+#else
+    (void)h;
+#endif
+    return DMHTTP_OK;
 }
 static dmhttp_result_t step(dmhttp_t h)
 {
@@ -211,6 +237,7 @@ static dmhttp_result_t step(dmhttp_t h)
     }
     if (h->state == HTTP_CONNECT)
         return connect_stream(h);
+#ifndef DMHTTP_WITHOUT_TLS
     if (h->state == HTTP_TLS)
     {
         rc = tls_result(h, dmtls_handshake(h->tls));
@@ -221,6 +248,7 @@ static dmhttp_result_t step(dmhttp_t h)
         h->state = HTTP_SEND;
         return DMHTTP_AGAIN;
     }
+#endif
     if (h->state == HTTP_SEND)
         return send_request(h);
     return read_headers(h);
@@ -430,18 +458,48 @@ static dmhttp_result_t read_body(dmhttp_t h, void *output, size_t capacity, size
     }
     return DMHTTP_AGAIN;
 }
-dmod_dmhttp_api_declaration(1.0, dmhttp_result_t, _create,
-                            (const char *url, const dmhttp_options_t *options, dmhttp_t *output))
+static bool valid_bearer(const char *token)
+{
+    size_t n = 0;
+    for (; *token; ++token, ++n)
+    {
+        unsigned char c = (unsigned char)*token;
+        if (n == 512 || !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                          (c >= '0' && c <= '9') || strchr("-._~+/=", c)))
+            return false;
+    }
+    return n != 0;
+}
+
+static void free_request(dmhttp_t h)
+{
+    if (h->request)
+    {
+        volatile char *bytes = h->request;
+        for (size_t i = 0; i < h->request_size; ++i)
+            bytes[i] = 0;
+        Dmod_Free(h->request);
+    }
+    Dmod_Free(h);
+}
+
+static dmhttp_result_t create(const char *url, const dmhttp_options_t *options,
+                              const char *bearer, const char *json, bool api, bool allow_cleartext, dmhttp_t *output)
 {
     if (!output)
         return DMHTTP_ERR_ARGUMENT;
     *output = NULL;
     if (!options || !options->transport.open || !options->transport.close ||
         !options->transport.stream.send || !options->transport.stream.receive ||
-        !options->timeout_ms || options->timeout_ms > INT32_MAX || options->max_redirects > 16 ||
-        (options->method != DMHTTP_GET && options->method != DMHTTP_HEAD) ||
-        (options->method == DMHTTP_HEAD && options->range_enabled))
+        !options->timeout_ms || options->timeout_ms > INT32_MAX || options->max_redirects > 16)
         return DMHTTP_ERR_ARGUMENT;
+    bool write = api && (options->method == DMHTTP_POST || options->method == DMHTTP_PATCH);
+    if ((!write && options->method != DMHTTP_GET && options->method != DMHTTP_HEAD) ||
+        (write != (json != NULL)) || (options->range_enabled && options->method != DMHTTP_GET) ||
+        (api && options->max_redirects) || (bearer && !valid_bearer(bearer)) ||
+        (json && strlen(json) > 8192))
+        return DMHTTP_ERR_ARGUMENT;
+
     dmhttp_t h = Dmod_Malloc(sizeof(*h));
     if (!h)
         return DMHTTP_ERR_MEMORY;
@@ -449,13 +507,23 @@ dmod_dmhttp_api_declaration(1.0, dmhttp_result_t, _create,
     h->options = *options;
     h->magic = HTTP_MAGIC;
     dmhttp_result_t rc = http_url_parse(url, &h->url);
-    if (rc == DMHTTP_OK && h->url.secure && !options->tls_config)
+    if (rc == DMHTTP_OK && ((h->url.secure && !options->tls_config) ||
+                           (!h->url.secure && (bearer || json) && !allow_cleartext)))
         rc = DMHTTP_ERR_TLS;
+#ifdef DMHTTP_WITHOUT_TLS
+    if (rc == DMHTTP_OK && h->url.secure)
+        rc = DMHTTP_ERR_TLS;
+#endif
     if (rc == DMHTTP_OK)
-        rc = http_request_build(h);
+    {
+        h->request_capacity = DMHTTP_URL_MAX + 512 + (bearer ? strlen(bearer) : 0) +
+                              (json ? strlen(json) : 0);
+        h->request = Dmod_Malloc(h->request_capacity);
+        rc = h->request ? http_request_build(h, bearer, json) : DMHTTP_ERR_MEMORY;
+    }
     if (rc != DMHTTP_OK)
     {
-        Dmod_Free(h);
+        free_request(h);
         return rc;
     }
     h->started = dmosi_get_tick_count();
@@ -463,6 +531,19 @@ dmod_dmhttp_api_declaration(1.0, dmhttp_result_t, _create,
     atomic_fetch_add_explicit(&live_requests, 1, memory_order_relaxed);
     *output = h;
     return DMHTTP_OK;
+}
+
+dmod_dmhttp_api_declaration(1.0, dmhttp_result_t, _create,
+                            (const char *url, const dmhttp_options_t *options, dmhttp_t *output))
+{
+    return create(url, options, NULL, NULL, false, false, output);
+}
+
+dmod_dmhttp_api_declaration(1.0, dmhttp_result_t, _create_api,
+                            (const char *url, const dmhttp_options_t *options, const char *bearer,
+                             const char *json, bool allow_cleartext, dmhttp_t *output))
+{
+    return create(url, options, bearer, json, true, allow_cleartext, output);
 }
 dmod_dmhttp_api_declaration(1.0, dmhttp_result_t, _step, (dmhttp_t h))
 {
@@ -520,7 +601,7 @@ dmod_dmhttp_api_declaration(1.0, void, _destroy, (dmhttp_t h))
         h->busy = true;
         http_release(h);
         h->magic = 0;
-        Dmod_Free(h);
+        free_request(h);
         atomic_fetch_sub_explicit(&live_requests, 1, memory_order_relaxed);
     }
 }

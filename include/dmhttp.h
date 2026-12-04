@@ -105,7 +105,9 @@ extern "C"
     typedef enum
     {
         DMHTTP_GET = 0,
-        DMHTTP_HEAD = 1
+        DMHTTP_HEAD = 1,
+        DMHTTP_POST = 2,
+        DMHTTP_PATCH = 3
     } dmhttp_method_t;
     /* Each handle owns one connector. open starts or continues asynchronous
      * DNS/connect; retry it with identical host/port after WANT_*. close cancels
@@ -154,12 +156,18 @@ extern "C"
     /* URL/options are copied. Only http/https, ASCII DNS/IPv4 hosts and escaped
      * origin-form targets are accepted (no credentials or IPv6 literals).
      * Requests use Connection: close and Accept-Encoding: identity. No uploads,
-     * authentication, decompression, pooling or proxy tunnelling are performed.
+     * authentication, decompression, pooling or proxy tunnelling are performed by _create.
      * Calls on one handle must be externally serialized, including cancel/destroy.
      * Callbacks must not reenter that handle. TLS must be initialized by its owner.
      */
     dmod_dmhttp_api(1.0, dmhttp_result_t, _create,
                     (const char *url, const dmhttp_options_t *options, dmhttp_t *output));
+    /* An authenticated API request or a POST/PATCH with a JSON body. The token
+     * and body are copied into the request. Redirect following is disabled.
+     * Requests carrying a token or a body over HTTP require explicit opt-in. */
+    dmod_dmhttp_api(1.0, dmhttp_result_t, _create_api,
+                    (const char *url, const dmhttp_options_t *options, const char *bearer,
+                     const char *json, bool allow_cleartext, dmhttp_t *output));
     /* Advance to final response headers. OK means headers are available. AGAIN
      * means bounded local progress; WANT_* means wait for stream readiness.
      * Also schedule the remaining transaction deadline: inactivity cannot disable
