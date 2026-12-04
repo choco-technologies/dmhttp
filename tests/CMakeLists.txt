@@ -37,7 +37,9 @@ else()
     message(WARNING "dmf-get/dmod_loader not found - 'ctest' will not run ${DMOD_MODULE_NAME}. Build the tools first with -DDMOD_BUILD_TOOLS=ON")
 endif()
 
-if(NOT CMAKE_CROSSCOMPILING AND NOT DMOD_ARCH MATCHES "arm")
+# dmod profiles can select a target compiler without setting CMAKE_CROSSCOMPILING.
+if(DMOD_TOOLS_NAME STREQUAL "arch/x86_64" AND
+   CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64" AND NOT CMAKE_CROSSCOMPILING)
     add_subdirectory(host)
 endif()
 option(DMHTTP_BUILD_BOARD_PROBE "Build real TCP hardware diagnostic" OFF)
