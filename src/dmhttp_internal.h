@@ -52,6 +52,8 @@ struct dmhttp
     size_t request_size, request_sent;
     char line[HTTP_LINE_MAX + 1];
     size_t line_size, header_bytes, trailer_bytes;
+    bool line_long;            /* the line in progress is longer than the buffer: its tail is dropped */
+    unsigned char line_last;   /* the last byte of such a line (the CRLF check) */
     bool status_seen, length_seen, transfer_seen, location_seen;
     unsigned informational;
     char location[DMHTTP_URL_MAX + 1];
@@ -64,6 +66,7 @@ dmhttp_result_t http_url_parse(const char *, struct http_url *);
 dmhttp_result_t http_url_resolve(const struct http_url *, const char *, struct http_url *);
 dmhttp_result_t http_request_build(dmhttp_t, const char *, const char *);
 dmhttp_result_t http_header_line(dmhttp_t, bool trailer);
+dmhttp_result_t http_long_header_line(dmhttp_t);
 dmhttp_result_t http_headers_done(dmhttp_t);
 dmhttp_result_t http_redirect_restart(dmhttp_t);
 bool http_equal(const char *, const char *);

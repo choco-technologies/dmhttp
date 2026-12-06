@@ -7,6 +7,8 @@ struct fixture
     size_t at;
     unsigned closes;
     bool not_found;
+    int long_header;    /* 1: a 4 kB header that dmhttp does not use, 2: a 4 kB Location */
+    char *long_reply;
 };
 static dmtls_result_t open_stream(void *p, const char *host, uint16_t port)
 {
@@ -30,7 +32,22 @@ static dmtls_result_t recv_stream(void *p, uint8_t *out, size_t cap, size_t *n)
     static const char reply[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: "
                                 "chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
     static const char missing[] = "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno";
-    const char *response = f->not_found ? missing : reply;
+    if (f->long_header && f->long_reply == NULL)
+    {
+        f->long_reply = Dmod_Malloc(4600);
+        if (f->long_reply == NULL)
+            return DMTLS_ERR_TRANSPORT;
+        memset(f->long_reply, 0, 4600);
+        strcpy(f->long_reply, "HTTP/1.1 200 OK\r\n");
+        if (f->long_header == 1)
+            strcat(f->long_reply, "Content-Security-Policy: ");
+        else
+            strcat(f->long_reply, "Location: ");
+        size_t at = strlen(f->long_reply);
+        memset(f->long_reply + at, 'a', 4204);
+        strcpy(f->long_reply + at + 4204, "\r\nContent-Length: 2\r\n\r\nok");
+    }
+    const char *response = f->long_header ? f->long_reply : f->not_found ? missing : reply;
     *n = 0;
     if (f->at == strlen(response))
         return DMTLS_OK;
@@ -110,6 +127,47 @@ DMOD_TEST_STEP(http_cancel_is_terminal_and_releases_connector)
     DMOD_TEST_EXPECT_EQ(f.closes, 1);
 }
 
+DMOD_TEST_STEP(http_drops_a_long_header_it_does_not_use)
+{
+    struct fixture f = {0};
+    f.long_header = 1;
+    dmhttp_options_t o;
+    options(&o, &f);
+    dmhttp_t h = NULL;
+    DMOD_TEST_EXPECT_EQ(dmhttp_create("http://example.test/", &o, &h), DMHTTP_OK);
+    dmhttp_result_t rc;
+    unsigned guard = 0;
+    do
+    {
+        rc = dmhttp_step(h);
+    } while (rc == DMHTTP_AGAIN && ++guard < 20000);
+    DMOD_TEST_EXPECT_EQ(rc, DMHTTP_OK);
+    dmhttp_response_t response;
+    DMOD_TEST_EXPECT_EQ(dmhttp_response(h, &response), DMHTTP_OK);
+    DMOD_TEST_EXPECT_EQ(response.status_code, 200);
+    DMOD_TEST_EXPECT_EQ(response.content_length, 2);
+    dmhttp_destroy(h);
+    Dmod_Free(f.long_reply);
+}
+/* the headers that dmhttp uses stay strictly limited */
+DMOD_TEST_STEP(http_refuses_a_long_header_it_uses)
+{
+    struct fixture f = {0};
+    f.long_header = 2;
+    dmhttp_options_t o;
+    options(&o, &f);
+    dmhttp_t h = NULL;
+    DMOD_TEST_EXPECT_EQ(dmhttp_create("http://example.test/", &o, &h), DMHTTP_OK);
+    dmhttp_result_t rc;
+    unsigned guard = 0;
+    do
+    {
+        rc = dmhttp_step(h);
+    } while (rc == DMHTTP_AGAIN && ++guard < 20000);
+    DMOD_TEST_EXPECT_EQ(rc, DMHTTP_ERR_LIMIT);
+    dmhttp_destroy(h);
+    Dmod_Free(f.long_reply);
+}
 DMOD_TEST_STEP(http_preserves_not_found_status_and_body)
 {
     struct fixture f = {0};

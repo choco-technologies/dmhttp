@@ -181,10 +181,13 @@ class Tests(unittest.TestCase):
           (b'Content-Length: 5',b'abc',-9),(b'Transfer-Encoding: chunked',b'3\r\nab',-9),
           (b'Transfer-Encoding: chunked',b'1\r\nxXX',-7),(b'Transfer-Encoding: chunked',b'0\r\nContent-Length: 0\r\n\r\n',-7),
           (b'Transfer-Encoding: chunked',b'Z\r\n',-7),(b'Transfer-Encoding: chunked',b'1;=bad\r\n',-7),
-          (b'Transfer-Encoding: chunked',b'fffffffffffffffff\r\n',-8), (b'X: '+b'x'*2050,b'',-8),
+          (b'Transfer-Encoding: chunked',b'fffffffffffffffff\r\n',-8), (b'Location: '+b'x'*2050,b'',-8),(b'X: '+b'x'*9000,b'',-8),
           (b'Transfer-Encoding: chunked',b'0\r\n',-9)]
         for fields,body,error in cases:
             with self.subTest(fields=fields[:80],body=body[:30]):self.assertEqual(self.run_http(Script(b'HTTP/1.1 200 OK\r\n'+fields+b'\r\n\r\n'+body))[0],error)
+    def test_long_header_it_does_not_use_is_dropped(self):
+        # GitHub's redirects have a Content-Security-Policy of 4 kB
+        self.assertEqual(self.run_http(Script(b'HTTP/1.1 200 OK\r\nContent-Security-Policy: '+b'x'*4204+b'\r\nContent-Length: 2\r\n\r\nok'))[0],4)
     def test_status_and_line_errors(self):
         for data in [b'HTTP/2 200 OK\r\n\r\n',b'HTTP/1.1 200 OK\n\n',b'HTTP/1.1 101 Switch\r\n\r\n',b'HTTP/1.1 204 None\r\nContent-Length: 1\r\n\r\nx',b'HTTP/1.1 200 OK\r\nX: a\x00b\r\n\r\n']:
             with self.subTest(data=data):self.assertEqual(self.run_http(Script(data))[0],-7)
