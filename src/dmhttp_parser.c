@@ -59,6 +59,28 @@ static dmhttp_result_t status_line(dmhttp_t h)
     h->status_seen = true;
     return DMHTTP_OK;
 }
+/* A response header line that does not fit the line buffer (GitHub's redirects have a Content-Security-Policy of 4 kB): the lines that
+ * dmhttp uses stay strictly limited, any other header is not needed and is dropped. h->line has the first HTTP_LINE_MAX bytes of it. */
+dmhttp_result_t http_long_header_line(dmhttp_t h)
+{
+    if (!h->status_seen)
+        return DMHTTP_ERR_LIMIT;
+    char *colon = h->line;
+    while (*colon && *colon != ':')
+    {
+        if (!http_token((unsigned char)*colon))
+            return DMHTTP_ERR_PROTOCOL;
+        ++colon;
+    }
+    if (colon == h->line || *colon != ':')
+        return DMHTTP_ERR_LIMIT;
+    *colon = 0;
+    /* (no table of strings: the pointers of a table would need relocating in a module) */
+    if (http_equal(h->line, "Content-Length") || http_equal(h->line, "Transfer-Encoding") || http_equal(h->line, "Content-Encoding") ||
+        http_equal(h->line, "Location") || http_equal(h->line, "Content-Type") || http_equal(h->line, "Content-Range"))
+        return DMHTTP_ERR_LIMIT;
+    return DMHTTP_OK;
+}
 dmhttp_result_t http_header_line(dmhttp_t h, bool trailer)
 {
     char *line = h->line;

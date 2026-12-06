@@ -96,7 +96,7 @@ static dmhttp_result_t receive(dmhttp_t h)
     return DMHTTP_OK;
 }
 /* Consumes at most one buffered byte. Strict CRLF and bounded line storage. */
-static dmhttp_result_t line_byte(dmhttp_t h, size_t *budget, size_t limit, bool *complete)
+static dmhttp_result_t line_byte(dmhttp_t h, size_t *budget, size_t limit, bool *complete, bool drop_long)
 {
     *complete = false;
     dmhttp_result_t rc = receive(h);
@@ -105,6 +105,21 @@ static dmhttp_result_t line_byte(dmhttp_t h, size_t *budget, size_t limit, bool 
     unsigned char c = h->input[h->input_at++];
     if (++*budget > limit)
         return DMHTTP_ERR_LIMIT;
+    if (h->line_long)
+    {
+        /* The rest of an over-long header line: only the end of the line is looked for (the total is still bounded by `limit`) */
+        if (c == '\n')
+        {
+            if (h->line_last != '\r')
+                return DMHTTP_ERR_PROTOCOL;
+            *complete = true;
+            return DMHTTP_OK;
+        }
+        if (!c || h->line_last == '\r')
+            return DMHTTP_ERR_PROTOCOL;
+        h->line_last = c;
+        return DMHTTP_AGAIN;
+    }
     if (c == '\n')
     {
         if (!h->line_size || h->line[h->line_size - 1] != '\r')
@@ -116,7 +131,13 @@ static dmhttp_result_t line_byte(dmhttp_t h, size_t *budget, size_t limit, bool 
     if (!c || (h->line_size && h->line[h->line_size - 1] == '\r'))
         return DMHTTP_ERR_PROTOCOL;
     if (h->line_size == HTTP_LINE_MAX)
-        return DMHTTP_ERR_LIMIT;
+    {
+        if (!drop_long)
+            return DMHTTP_ERR_LIMIT;
+        h->line_long = true;
+        h->line_last = c;
+        return DMHTTP_AGAIN;
+    }
     h->line[h->line_size++] = (char)c;
     return DMHTTP_AGAIN;
 }
@@ -186,18 +207,21 @@ static dmhttp_result_t read_headers(dmhttp_t h)
     for (unsigned work = 0; work < HTTP_IO_SIZE; ++work)
     {
         bool complete;
-        rc = line_byte(h, &h->header_bytes, DMHTTP_HEADER_MAX, &complete);
+        rc = line_byte(h, &h->header_bytes, DMHTTP_HEADER_MAX, &complete, true);
         if (rc < 0)
             return http_fail(h, rc);
         if (rc == DMHTTP_WANT_READ || rc == DMHTTP_WANT_WRITE)
             return rc;
         if (!complete)
             continue;
-        if (h->line_size)
+        if (h->line_long)
+            rc = http_long_header_line(h);
+        else if (h->line_size)
             rc = http_header_line(h, false);
         else
             rc = http_headers_done(h);
         h->line_size = 0;
+        h->line_long = false;
         if (rc < 0)
             return http_fail(h, rc);
         if (h->state != HTTP_HEADERS)
@@ -360,7 +384,7 @@ static dmhttp_result_t read_chunk_line(dmhttp_t h)
     dmhttp_result_t rc;
 
     bool complete;
-    rc = line_byte(h, &h->trailer_bytes, DMHTTP_HEADER_MAX, &complete);
+    rc = line_byte(h, &h->trailer_bytes, DMHTTP_HEADER_MAX, &complete, false);
     if (rc < 0)
         return http_fail(h, rc);
     if (rc == DMHTTP_WANT_READ || rc == DMHTTP_WANT_WRITE)
